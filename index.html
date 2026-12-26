@@ -82,6 +82,14 @@
   .timer { display: grid; grid-template-columns: 1fr 120px; gap: 0 12px; align-items: end; margin-top: 22px; }
   .timer label { margin: 0; }
   #music-toggle { width: 100%; margin-top: 24px; }
+  .saved-head { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; }
+  .saved-head h2 { margin: 0; }
+  .saved-head button { background: none; padding: 10px 0 10px 16px; font-size: 15px; }
+  #saved { display: flex; flex-wrap: wrap; gap: 8px; }
+  #saved button { display: flex; align-items: center; gap: 10px; max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+  #saved i { flex: none; width: 18px; height: 18px; border-radius: 5px; background: var(--c); box-shadow: 0 0 0 1px #0006; }
+  #save-form { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 10px; }
+  #save-form input { margin: 0; }
   .note { margin-top: 24px; color: var(--muted); font-size: 15px; }
   #swap { margin-top: 12px; width: 100%; }
   .notice { margin-top: 20px; padding: 16px; border-radius: 14px; background: var(--panel); }
@@ -108,6 +116,12 @@
 
 <main>
   <div class="pair"><button id="on">Włącz</button><button id="off">Wyłącz</button></div>
+  <div class="saved-head"><h2>Zapisane</h2><button id="edit-saved">Usuń…</button></div>
+  <div id="saved"></div>
+  <form id="save-form">
+    <input id="save-name" type="text" maxlength="30" required aria-label="Nazwa zapisywanego ustawienia" placeholder="Nazwa, np. Wieczór" autocomplete="off" enterkeyhint="done">
+    <button>Zapisz obecne</button>
+  </form>
   <div class="pair tabs"><button data-tab="color">Kolor</button><button data-tab="effect">Efekty</button><button data-tab="music">Muzyka</button><button data-tab="timers">Timery</button></div>
 
   <section id="tab-color">
@@ -159,7 +173,7 @@ const PRESETS = [
 ];
 
 const state = { on: null, mode: 'color', hue: 30, sat: 55, brightness: 80, effect: 0, speed: 5, order: 0,
-  sensitivity: 5, cycle: true, timers: null };
+  sensitivity: 5, cycle: true, timers: null, saved: [] };
 try { Object.assign(state, JSON.parse(localStorage.getItem('led')), { on: null }); } catch {}
 if (state.mode === 'music') state.mode = 'color';
 let tab = state.mode;
@@ -361,8 +375,12 @@ function stopMusic() {
   music = null;
 }
 
+function store() {
+  try { localStorage.setItem('led', JSON.stringify(state)); } catch (e) { console.error(e); }
+}
+
 function commit() {
-  try { localStorage.setItem('led', JSON.stringify(state)); } catch {}
+  store();
   render();
   flush();
 }
@@ -394,7 +412,47 @@ function render() {
   for (const b of document.querySelectorAll('[data-effect]'))
     b.setAttribute('aria-pressed', !music && state.mode === 'effect' && +b.dataset.effect === state.effect);
 
+  $('edit-saved').hidden = !state.saved.length;
+  $('edit-saved').textContent = editing ? 'Gotowe' : 'Usuń…';
+  [...$('saved').children].forEach((b, i) =>
+    b.setAttribute('aria-pressed', !editing && !music && Object.entries(state.saved[i].light).every(([k, v]) => state[k] === v)));
+
   renderStrip();
+}
+
+let editing = false;
+function buildSaved() {
+  $('saved').replaceChildren(...state.saved.map(({ name, light }, i) => {
+    const b = document.createElement('button');
+    const swatch = document.createElement('i');
+    swatch.style.setProperty('--c', light.mode === 'effect'
+      ? 'conic-gradient(red, #ff0, #0f0, #0ff, #00f, #f0f, red)' : `rgb(${hsvToRgb(light.hue, light.sat)})`);
+    b.append(swatch, editing ? `${name} ✕` : name);
+    if (editing) b.ariaLabel = `Usuń: ${name}`;
+    b.onclick = () => {
+      if (!editing) {
+        tab = light.mode;
+        return setLight(light);
+      }
+      state.saved.splice(i, 1);
+      if (!state.saved.length) editing = false;
+      store();
+      buildSaved();
+      render();
+    };
+    return b;
+  }));
+}
+
+function save(name) {
+  const { mode, hue, sat, brightness, effect, speed } = state;
+  const light = mode === 'effect' ? { mode, effect, speed } : { mode, hue, sat, brightness };
+  const same = state.saved.find(p => p.name.toLowerCase() === name.toLowerCase());
+  if (same) same.light = light; else state.saved.push({ name, light });
+  editing = false;
+  store();
+  buildSaved();
+  render();
 }
 
 function renderStrip() {
@@ -480,15 +538,25 @@ for (const b of document.querySelectorAll('[data-timer]')) b.onclick = () => {
   timer.enabled = !timer.enabled;
   setTimers();
 };
+$('edit-saved').onclick = () => { editing = !editing; buildSaved(); render(); };
+$('save-form').onsubmit = e => {
+  e.preventDefault();
+  const name = $('save-name').value.trim();
+  if (!name) return;
+  save(name);
+  $('save-name').value = '';
+  $('save-name').blur();
+};
 $('swap').onclick = () => {
   state.order = 1 - state.order;
-  try { localStorage.setItem('led', JSON.stringify(state)); } catch {}
+  store();
   buildEffects();
   render();
 };
 
 $('unsupported').hidden = !!navigator.bluetooth;
 buildEffects();
+buildSaved();
 render();
 </script>
 </body>
