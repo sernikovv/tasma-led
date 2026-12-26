@@ -1,7 +1,6 @@
 // BJ_LED (BojiaLed / MohuanLED): 69 96 <length> <payload>, no checksum.
 export const SERVICE = '0000eea0-0000-1000-8000-00805f9b34fb';
 export const CHARACTERISTIC = '0000ee01-0000-1000-8000-00805f9b34fb';
-export const CHARACTERISTIC_2 = '0000ee02-0000-1000-8000-00805f9b34fb';
 
 export const powerPacket = on => Uint8Array.of(0x69, 0x96, 0x02, 0x01, on ? 1 : 0);
 

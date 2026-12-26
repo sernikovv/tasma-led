@@ -82,10 +82,6 @@
   .timer { display: grid; grid-template-columns: 1fr 120px; gap: 0 12px; align-items: end; margin-top: 22px; }
   .timer label { margin: 0; }
   #music-toggle { width: 100%; margin-top: 24px; }
-  details { margin-top: 40px; color: var(--muted); font-size: 15px; }
-  summary { padding: 12px 0; touch-action: manipulation; }
-  details button { margin: 12px 0; }
-  pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); font: 14px/1.6 ui-monospace, monospace; }
   .note { margin-top: 24px; color: var(--muted); font-size: 15px; }
   #swap { margin-top: 12px; width: 100%; }
   .notice { margin-top: 20px; padding: 16px; border-radius: 14px; background: var(--panel); }
@@ -147,20 +143,13 @@
     <div class="timer"><button data-timer="off">Wyłączaj codziennie</button><label>Godzina<input id="time-off" type="time" required></label></div>
     <p class="note">Timery działają w samej taśmie, także bez telefonu. Po odłączeniu jej od prądu połącz się ponownie, żeby ustawić jej zegar.</p>
   </section>
-
-  <details>
-    <summary>Odczyt z taśmy (test)</summary>
-    <p>Odczytaj, zmień kolor pilotem i odczytaj jeszcze raz. Jeśli wartości się zmienią, taśma podaje swój stan.</p>
-    <button id="read">Odczytaj</button>
-    <pre id="readings"></pre>
-  </details>
 </main>
 
 <script type="module">
 import {
-  SERVICE, CHARACTERISTIC, CHARACTERISTIC_2, powerPacket, colorPacket, effectPacket, clockPacket, timerPacket,
+  SERVICE, CHARACTERISTIC, powerPacket, colorPacket, effectPacket, clockPacket, timerPacket,
   hsvToRgb, rgbToHsv, parseHex, musicStep, EFFECT_ORDERS,
-} from './protocol.js?v=2'; // bump v with every protocol.js change: Pages caches files separately
+} from './protocol.js?v=3'; // bump v with every protocol.js change: Pages caches files separately
 
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -250,31 +239,6 @@ function light() {
 }
 
 const toHex = bytes => [...bytes].map(b => b.toString(16).padStart(2, '0')).join(' ');
-
-async function readStrip() {
-  if (busy) return;
-  busy = true;
-  const lines = [new Date().toLocaleTimeString('pl')];
-  try {
-    await openLink();
-    const service = await withTimeout(device.gatt.getPrimaryService(SERVICE), 5000);
-    for (const [name, uuid] of [['EE01', CHARACTERISTIC], ['EE02', CHARACTERISTIC_2]]) {
-      try {
-        const value = await withTimeout(service.getCharacteristic(uuid).then(c => c.readValue()), 5000);
-        lines.push(`${name}: ${toHex(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)) || 'pusto'}`);
-      } catch (e) {
-        lines.push(`${name}: błąd (${e?.message || e})`);
-      }
-    }
-  } catch (e) {
-    lines.push(`Brak połączenia (${e?.message || e})`);
-  } finally {
-    busy = false;
-  }
-  $('readings').textContent = lines.join('\n') + '\n\n' + $('readings').textContent;
-  render();
-  if (powerDirty || lightDirty || timersDirty) flush();
-}
 
 async function pick(all) {
   $('error').hidden = true;
@@ -516,7 +480,6 @@ for (const b of document.querySelectorAll('[data-timer]')) b.onclick = () => {
   timer.enabled = !timer.enabled;
   setTimers();
 };
-$('read').onclick = readStrip;
 $('swap').onclick = () => {
   state.order = 1 - state.order;
   try { localStorage.setItem('led', JSON.stringify(state)); } catch {}
