@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#121110">
+<meta name="color-scheme" content="dark">
+<title>Taśma LED</title>
+<style>
+  :root {
+    --bg: #121110; --panel: #1e1c1a; --raised: #2d2a27; --text: #f4f0ea; --muted: #aaa39a;
+    --lamp: 255 160 60; --glow: 1;
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-tap-highlight-color: transparent; -webkit-text-size-adjust: 100%; overscroll-behavior: none; background: var(--bg); }
+  body {
+    margin: 0 auto; max-width: 480px; min-height: 100dvh; color: var(--text);
+    font: 16px/1.4 -apple-system, system-ui, sans-serif;
+    padding: calc(16px + env(safe-area-inset-top)) 20px calc(28px + env(safe-area-inset-bottom));
+  }
+  [hidden] { display: none !important; }
+  h1 { font-size: 22px; margin: 0; letter-spacing: -.01em; }
+  h2 { font-size: 15px; font-weight: 600; margin: 24px 0 10px; color: var(--muted); }
+  p { margin: 0; text-wrap: pretty; }
+  a { color: inherit; }
+  button {
+    font: inherit; font-weight: 600; color: var(--text); background: var(--raised); border: 0; border-radius: 14px;
+    min-height: 48px; padding: 10px 16px; touch-action: manipulation; user-select: none; -webkit-user-select: none;
+    transition: transform 120ms ease-out;
+  }
+  button:active { transform: scale(.97); }
+  button[aria-pressed=true] { background: var(--text); color: var(--bg); }
+  button:disabled { opacity: .5; }
+  :focus-visible { outline: 3px solid #8ab8ff; outline-offset: 3px; }
+
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  #status { color: var(--muted); font-size: 15px; }
+  #connect { flex: none; }
+
+  /* The strip: what the lights were last told to do. */
+  #strip {
+    display: flex; justify-content: space-between; margin: 28px 0; padding: 12px 14px; border-radius: 8px; background: #2a2724;
+    box-shadow: 0 0 70px 6px rgb(var(--lamp) / calc(var(--glow) * .5)); transition: box-shadow 200ms;
+  }
+  #strip i {
+    width: 16px; height: 16px; border-radius: 4px; background: rgb(var(--lamp) / calc(.12 + var(--glow) * .88));
+    box-shadow: 0 0 14px rgb(var(--lamp) / var(--glow));
+  }
+  #strip.effect i { animation: hue 4s linear infinite; animation-delay: calc(var(--i) * -.35s); }
+  @keyframes hue { from { filter: hue-rotate(0) } to { filter: hue-rotate(360deg) } }
+  @media (prefers-reduced-motion: reduce) { #strip.effect i { animation-play-state: paused; } button { transition: none; } }
+
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .tabs { margin-top: 24px; padding: 4px; gap: 4px; background: var(--panel); border-radius: 16px; }
+  .tabs button { background: none; border-radius: 12px; color: var(--muted); }
+  .tabs button[aria-pressed=true] { background: var(--raised); color: var(--text); }
+
+  label { display: block; margin-top: 22px; font-weight: 600; }
+  label output { float: right; color: var(--muted); font-weight: 400; font-variant-numeric: tabular-nums; }
+  input[type=range] {
+    -webkit-appearance: none; appearance: none; display: block; width: 100%; height: 44px; margin: 6px 0 0; padding: 0 4px; border-radius: 14px;
+    background: var(--track, linear-gradient(90deg, var(--panel), #6b655e));
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 36px; height: 36px; border-radius: 11px; background: #fff; box-shadow: 0 1px 6px #0009;
+  }
+  #hue { --track: linear-gradient(90deg, red, #ff0, #0f0, #0ff, #00f, #f0f, red); }
+  #sat { --track: linear-gradient(90deg, #fff, var(--pure)); }
+
+  #presets { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; margin-top: 24px; }
+  #presets button { min-height: 52px; padding: 0; background: var(--c); }
+  .effects { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .effects button { text-align: left; font-weight: 500; line-height: 1.2; }
+  .note { margin-top: 24px; color: var(--muted); font-size: 15px; }
+  #swap { margin-top: 12px; width: 100%; }
+  .notice { margin-top: 20px; padding: 16px; border-radius: 14px; background: var(--panel); }
+  .notice button, .notice a { margin-top: 12px; display: inline-block; }
+  #error { background: #4a1f1a; }
+</style>
+</head>
+<body>
+<header>
+  <div><h1>Taśma LED</h1><p id="status" role="status">Niepołączona</p></div>
+  <button id="connect">Połącz</button>
+</header>
+
+<div id="unsupported" class="notice" hidden>
+  <p>Ta przeglądarka nie obsługuje Bluetooth. Na iPhonie otwórz tę stronę w darmowej aplikacji Bluefy.</p>
+  <a href="https://apps.apple.com/app/id1492822055">Pobierz Bluefy z App Store</a>
+</div>
+<div id="error" class="notice" role="alert" hidden>
+  <p id="error-text"></p>
+  <button id="show-all">Pokaż wszystkie urządzenia</button>
+</div>
+
+<div id="strip" aria-hidden="true"></div>
+
+<main>
+  <div class="pair"><button id="on">Włącz</button><button id="off">Wyłącz</button></div>
+  <div class="pair tabs"><button data-tab="color">Kolor</button><button data-tab="effect">Efekty</button></div>
+
+  <section id="tab-color">
+    <label>Jasność <output id="brightness-out"></output><input id="brightness" type="range" min="1" max="100"></label>
+    <label>Kolor <input id="hue" type="range" min="0" max="360"></label>
+    <label>Nasycenie <output id="sat-out"></output><input id="sat" type="range" min="0" max="100"></label>
+    <div id="presets"></div>
+  </section>
+
+  <section id="tab-effect" hidden>
+    <label>Prędkość <output id="speed-out"></output><input id="speed" type="range" min="1" max="10"></label>
+    <div id="effects"></div>
+    <p class="note">Taśma robi co innego, niż mówi nazwa? Modele różnią się kolejnością efektów.</p>
+    <button id="swap">Zmień kolejność nazw</button>
+  </section>
+</main>
+
+<script type="module">
+import { SERVICE, CHARACTERISTIC, powerPacket, colorPacket, effectPacket, hsvToRgb, EFFECT_ORDERS } from './protocol.js';
+
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const PRESETS = [
+  ['Ciepła biel', 30, 55], ['Biały', 0, 0], ['Czerwony', 0, 100], ['Pomarańczowy', 22, 100], ['Żółty', 48, 100],
+  ['Zielony', 120, 100], ['Turkusowy', 170, 100], ['Niebieski', 230, 100], ['Fioletowy', 275, 100], ['Różowy', 325, 80],
+];
+
+const state = { on: null, mode: 'color', hue: 30, sat: 55, brightness: 80, effect: 0, speed: 5, order: 0 };
+try { Object.assign(state, JSON.parse(localStorage.getItem('led')), { on: null }); } catch {}
+let tab = state.mode;
+
+/* ---------- Bluetooth ---------- */
+let device, characteristic, busy = false, powerDirty = false, lightDirty = false;
+
+function withTimeout(promise, ms) {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), ms); })])
+    .finally(() => clearTimeout(timer));
+}
+
+async function openLink() {
+  if (device.gatt.connected && characteristic) return;
+  $('status').textContent = 'Łączenie…';
+  try {
+    await withTimeout((async () => {
+      const server = await device.gatt.connect();
+      characteristic = await (await server.getPrimaryService(SERVICE)).getCharacteristic(CHARACTERISTIC);
+    })(), 12000);
+  } catch (e) {
+    characteristic = null;
+    device.gatt.disconnect();
+    throw e;
+  }
+}
+
+async function write(packet) {
+  const send = characteristic.writeValueWithoutResponse ?? characteristic.writeValue;
+  await withTimeout(send.call(characteristic, packet), 4000);
+  await sleep(40); // the strip drops packets that arrive faster
+}
+
+// Sends only the newest state, so dragging a slider never builds a backlog.
+async function flush() {
+  if (busy || !device) return;
+  busy = true;
+  render();
+  try {
+    await openLink();
+    while (powerDirty || lightDirty) {
+      if (powerDirty) {
+        powerDirty = false;
+        await write(powerPacket(state.on));
+      } else {
+        lightDirty = false;
+        if (state.on) await write(state.mode === 'color'
+          ? colorPacket(hsvToRgb(state.hue, state.sat), state.brightness)
+          : effectPacket(state.effect, state.speed));
+      }
+    }
+    $('error').hidden = true;
+  } catch (e) {
+    console.error(e);
+    characteristic = null;
+    powerDirty = lightDirty = state.on !== null; // resend everything after reconnecting
+    showError('Nie udało się połączyć z taśmą. Sprawdź, czy ma zasilanie i czy oryginalna aplikacja jest zamknięta, a potem dotknij Połącz.');
+  } finally {
+    busy = false;
+    render();
+  }
+}
+
+async function pick(all) {
+  $('error').hidden = true;
+  let found;
+  try {
+    found = await navigator.bluetooth.requestDevice(all
+      ? { acceptAllDevices: true, optionalServices: [SERVICE] }
+      : { filters: [{ namePrefix: 'BJ_LED' }], optionalServices: [SERVICE] });
+  } catch (e) {
+    console.error(e);
+    showError('Nie wybrano taśmy. Jeśli nie było jej na liście, zamknij oryginalną aplikację albo poszukaj wśród wszystkich urządzeń.');
+    return;
+  }
+  if (found !== device) {
+    device = found;
+    characteristic = null;
+    device.addEventListener('gattserverdisconnected', e => {
+      if (e.target !== device) return;
+      characteristic = null;
+      render();
+    });
+  }
+  flush();
+}
+
+function showError(text) {
+  $('error-text').textContent = text;
+  $('error').hidden = false;
+}
+
+/* ---------- Actions ---------- */
+function setPower(on) {
+  state.on = on;
+  powerDirty = true;
+  lightDirty = on; // the strip forgets its colour when switched off
+  commit();
+}
+
+function setLight(changes) {
+  Object.assign(state, changes);
+  if (!state.on) { state.on = true; powerDirty = true; }
+  lightDirty = true;
+  commit();
+}
+
+function commit() {
+  try { localStorage.setItem('led', JSON.stringify(state)); } catch {}
+  render();
+  flush();
+}
+
+/* ---------- UI ---------- */
+function render() {
+  const linked = !!(device?.gatt.connected && characteristic);
+  if (!busy) $('status').textContent = linked ? `Połączona: ${device.name || 'taśma'}` : 'Niepołączona';
+  $('connect').hidden = linked;
+  $('connect').disabled = busy || !navigator.bluetooth;
+  for (const el of document.querySelectorAll('main button, main input')) el.disabled = !device;
+
+  $('on').setAttribute('aria-pressed', state.on === true);
+  $('off').setAttribute('aria-pressed', state.on === false);
+  for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed', b.dataset.tab === tab);
+  $('tab-color').hidden = tab !== 'color';
+  $('tab-effect').hidden = tab !== 'effect';
+
+  for (const key of ['hue', 'sat', 'brightness', 'speed']) $(key).value = state[key];
+  $('brightness-out').textContent = `${state.brightness}%`;
+  $('sat-out').textContent = `${state.sat}%`;
+  $('speed-out').textContent = `${state.speed} z 10`;
+  for (const b of document.querySelectorAll('[data-effect]'))
+    b.setAttribute('aria-pressed', state.mode === 'effect' && +b.dataset.effect === state.effect);
+
+  const effect = state.mode === 'effect';
+  const root = document.documentElement.style;
+  root.setProperty('--pure', `rgb(${hsvToRgb(state.hue, 100)})`);
+  root.setProperty('--lamp', (effect ? [255, 60, 60] : hsvToRgb(state.hue, state.sat)).join(' '));
+  root.setProperty('--glow', !state.on ? 0 : effect ? 1 : .25 + state.brightness / 100 * .75);
+  $('strip').classList.toggle('effect', effect && state.on === true);
+}
+
+function buildEffects() {
+  $('effects').replaceChildren();
+  const groups = {};
+  EFFECT_ORDERS[state.order].forEach(({ type, name }, id) => {
+    if (!groups[type]) {
+      const title = document.createElement('h2');
+      title.textContent = type;
+      groups[type] = document.createElement('div');
+      groups[type].className = 'effects';
+      $('effects').append(title, groups[type]);
+    }
+    const b = document.createElement('button');
+    b.textContent = name;
+    b.dataset.effect = id;
+    b.onclick = () => setLight({ mode: 'effect', effect: id });
+    groups[type].append(b);
+  });
+}
+
+for (let i = 0; i < 12; i++) {
+  const led = document.createElement('i');
+  led.style.setProperty('--i', i);
+  $('strip').append(led);
+}
+for (const [name, hue, sat] of PRESETS) {
+  const b = document.createElement('button');
+  b.ariaLabel = name;
+  b.style.setProperty('--c', `rgb(${hsvToRgb(hue, sat)})`);
+  b.onclick = () => setLight({ mode: 'color', hue, sat });
+  $('presets').append(b);
+}
+for (const key of ['hue', 'sat', 'brightness']) $(key).oninput = e => setLight({ mode: 'color', [key]: +e.target.value });
+$('speed').oninput = e => setLight({ mode: 'effect', speed: +e.target.value });
+for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => { tab = b.dataset.tab; render(); };
+$('on').onclick = () => setPower(true);
+$('off').onclick = () => setPower(false);
+$('connect').onclick = () => device ? flush() : pick(false);
+$('show-all').onclick = () => pick(true);
+$('swap').onclick = () => {
+  state.order = 1 - state.order;
+  try { localStorage.setItem('led', JSON.stringify(state)); } catch {}
+  buildEffects();
+  render();
+};
+
+$('unsupported').hidden = !!navigator.bluetooth;
+buildEffects();
+render();
+</script>
+</body>
+</html>
