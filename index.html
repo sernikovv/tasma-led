@@ -52,7 +52,8 @@
 
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .tabs { margin-top: 24px; padding: 4px; gap: 4px; background: var(--panel); border-radius: 16px; }
-  .tabs button { background: none; border-radius: 12px; color: var(--muted); }
+  .tabs { grid-template-columns: repeat(4, 1fr); }
+  .tabs button { padding: 0; font-size: 15px; background: none; border-radius: 12px; color: var(--muted); }
   .tabs button[aria-pressed=true] { background: var(--raised); color: var(--text); }
 
   label { display: block; margin-top: 22px; font-weight: 600; }
@@ -71,6 +72,20 @@
   #presets button { min-height: 52px; padding: 0; background: var(--c); }
   .effects { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .effects button { text-align: left; font-weight: 500; line-height: 1.2; }
+  input:not([type=range]) {
+    font: inherit; font-variant-numeric: tabular-nums; width: 100%; min-width: 0; height: 48px; margin: 6px 0 0; padding: 0 12px;
+    color: var(--text); background: var(--panel); border: 1px solid #6b655e; border-radius: 12px;
+  }
+  input[aria-invalid=true] { border-color: #ff9080; }
+  #tab-color .fields { display: grid; grid-template-columns: 1.7fr 1fr 1fr 1fr; gap: 8px; }
+  #color-error { margin-top: 8px; color: #ffb3a7; font-size: 15px; }
+  .timer { display: grid; grid-template-columns: 1fr 120px; gap: 0 12px; align-items: end; margin-top: 22px; }
+  .timer label { margin: 0; }
+  #music-toggle { width: 100%; margin-top: 24px; }
+  details { margin-top: 40px; color: var(--muted); font-size: 15px; }
+  summary { padding: 12px 0; touch-action: manipulation; }
+  details button { margin: 12px 0; }
+  pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); font: 14px/1.6 ui-monospace, monospace; }
   .note { margin-top: 24px; color: var(--muted); font-size: 15px; }
   #swap { margin-top: 12px; width: 100%; }
   .notice { margin-top: 20px; padding: 16px; border-radius: 14px; background: var(--panel); }
@@ -97,13 +112,20 @@
 
 <main>
   <div class="pair"><button id="on">Włącz</button><button id="off">Wyłącz</button></div>
-  <div class="pair tabs"><button data-tab="color">Kolor</button><button data-tab="effect">Efekty</button></div>
+  <div class="pair tabs"><button data-tab="color">Kolor</button><button data-tab="effect">Efekty</button><button data-tab="music">Muzyka</button><button data-tab="timers">Timery</button></div>
 
   <section id="tab-color">
     <label>Jasność <output id="brightness-out"></output><input id="brightness" type="range" min="1" max="100"></label>
     <label>Kolor <input id="hue" type="range" min="0" max="360"></label>
     <label>Nasycenie <output id="sat-out"></output><input id="sat" type="range" min="0" max="100"></label>
     <div id="presets"></div>
+    <div class="fields">
+      <label>HEX<input id="hex" type="text" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false" enterkeyhint="done"></label>
+      <label>R<input id="r" type="number" inputmode="numeric" min="0" max="255"></label>
+      <label>G<input id="g" type="number" inputmode="numeric" min="0" max="255"></label>
+      <label>B<input id="b" type="number" inputmode="numeric" min="0" max="255"></label>
+    </div>
+    <p id="color-error" role="alert" hidden></p>
   </section>
 
   <section id="tab-effect" hidden>
@@ -112,10 +134,33 @@
     <p class="note">Taśma robi co innego, niż mówi nazwa? Modele różnią się kolejnością efektów.</p>
     <button id="swap">Zmień kolejność nazw</button>
   </section>
+
+  <section id="tab-music" hidden>
+    <button id="music-toggle">Włącz tryb muzyki</button>
+    <label>Czułość <output id="sensitivity-out"></output><input id="sensitivity" type="range" min="1" max="10"></label>
+    <div class="pair" style="margin-top:24px"><button data-cycle="true">Zmieniaj kolory</button><button data-cycle="false">Jeden kolor</button></div>
+    <p class="note">Telefon słucha muzyki przez mikrofon i niczego nie nagrywa. Ekran musi być włączony, a ta strona otwarta.</p>
+  </section>
+
+  <section id="tab-timers" hidden>
+    <div class="timer"><button data-timer="on">Włączaj codziennie</button><label>Godzina<input id="time-on" type="time" required></label></div>
+    <div class="timer"><button data-timer="off">Wyłączaj codziennie</button><label>Godzina<input id="time-off" type="time" required></label></div>
+    <p class="note">Timery działają w samej taśmie, także bez telefonu. Po odłączeniu jej od prądu połącz się ponownie, żeby ustawić jej zegar.</p>
+  </section>
+
+  <details>
+    <summary>Odczyt z taśmy (test)</summary>
+    <p>Odczytaj, zmień kolor pilotem i odczytaj jeszcze raz. Jeśli wartości się zmienią, taśma podaje swój stan.</p>
+    <button id="read">Odczytaj</button>
+    <pre id="readings"></pre>
+  </details>
 </main>
 
 <script type="module">
-import { SERVICE, CHARACTERISTIC, powerPacket, colorPacket, effectPacket, hsvToRgb, EFFECT_ORDERS } from './protocol.js';
+import {
+  SERVICE, CHARACTERISTIC, CHARACTERISTIC_2, powerPacket, colorPacket, effectPacket, clockPacket, timerPacket,
+  hsvToRgb, rgbToHsv, parseHex, musicStep, EFFECT_ORDERS,
+} from './protocol.js?v=2'; // bump v with every protocol.js change: Pages caches files separately
 
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -124,12 +169,15 @@ const PRESETS = [
   ['Zielony', 120, 100], ['Turkusowy', 170, 100], ['Niebieski', 230, 100], ['Fioletowy', 275, 100], ['Różowy', 325, 80],
 ];
 
-const state = { on: null, mode: 'color', hue: 30, sat: 55, brightness: 80, effect: 0, speed: 5, order: 0 };
+const state = { on: null, mode: 'color', hue: 30, sat: 55, brightness: 80, effect: 0, speed: 5, order: 0,
+  sensitivity: 5, cycle: true, timers: null };
 try { Object.assign(state, JSON.parse(localStorage.getItem('led')), { on: null }); } catch {}
+if (state.mode === 'music') state.mode = 'color';
 let tab = state.mode;
+let music = null; // { hue, brightness, memory, ... } while listening
 
 /* ---------- Bluetooth ---------- */
-let device, characteristic, busy = false, powerDirty = false, lightDirty = false;
+let device, characteristic, busy = false, powerDirty = false, lightDirty = false, timersDirty = false;
 
 function withTimeout(promise, ms) {
   let timer;
@@ -145,6 +193,7 @@ async function openLink() {
       const server = await device.gatt.connect();
       characteristic = await (await server.getPrimaryService(SERVICE)).getCharacteristic(CHARACTERISTIC);
     })(), 12000);
+    timersDirty = !!state.timers; // the strip loses its clock when unplugged
   } catch (e) {
     characteristic = null;
     device.gatt.disconnect();
@@ -165,27 +214,66 @@ async function flush() {
   render();
   try {
     await openLink();
-    while (powerDirty || lightDirty) {
+    while (powerDirty || lightDirty || timersDirty) {
       if (powerDirty) {
         powerDirty = false;
         await write(powerPacket(state.on));
+      } else if (timersDirty) {
+        timersDirty = false;
+        const { on, off } = state.timers;
+        await write(clockPacket(new Date()));
+        await write(timerPacket(true, on.enabled, on.time));
+        await write(timerPacket(false, off.enabled, off.time));
       } else {
         lightDirty = false;
-        if (state.on) await write(state.mode === 'color'
-          ? colorPacket(hsvToRgb(state.hue, state.sat), state.brightness)
-          : effectPacket(state.effect, state.speed));
+        if (state.on) await write(state.mode === 'effect' ? effectPacket(state.effect, state.speed) : colorPacket(...light()));
       }
     }
     $('error').hidden = true;
   } catch (e) {
     console.error(e);
     characteristic = null;
+    stopMusic();
     powerDirty = lightDirty = state.on !== null; // resend everything after reconnecting
     showError('Nie udało się połączyć z taśmą. Sprawdź, czy ma zasilanie i czy oryginalna aplikacja jest zamknięta, a potem dotknij Połącz.');
   } finally {
     busy = false;
     render();
   }
+}
+
+// Hue and brightness being shown right now: the music's, or the chosen colour.
+function light() {
+  return music?.memory
+    ? [hsvToRgb(music.hue, state.cycle ? 100 : state.sat), music.brightness * state.brightness / 100]
+    : [hsvToRgb(state.hue, state.sat), state.brightness];
+}
+
+const toHex = bytes => [...bytes].map(b => b.toString(16).padStart(2, '0')).join(' ');
+
+async function readStrip() {
+  if (busy) return;
+  busy = true;
+  const lines = [new Date().toLocaleTimeString('pl')];
+  try {
+    await openLink();
+    const service = await withTimeout(device.gatt.getPrimaryService(SERVICE), 5000);
+    for (const [name, uuid] of [['EE01', CHARACTERISTIC], ['EE02', CHARACTERISTIC_2]]) {
+      try {
+        const value = await withTimeout(service.getCharacteristic(uuid).then(c => c.readValue()), 5000);
+        lines.push(`${name}: ${toHex(new Uint8Array(value.buffer, value.byteOffset, value.byteLength)) || 'pusto'}`);
+      } catch (e) {
+        lines.push(`${name}: błąd (${e?.message || e})`);
+      }
+    }
+  } catch (e) {
+    lines.push(`Brak połączenia (${e?.message || e})`);
+  } finally {
+    busy = false;
+  }
+  $('readings').textContent = lines.join('\n') + '\n\n' + $('readings').textContent;
+  render();
+  if (powerDirty || lightDirty || timersDirty) flush();
 }
 
 async function pick(all) {
@@ -219,6 +307,7 @@ function showError(text) {
 
 /* ---------- Actions ---------- */
 function setPower(on) {
+  stopMusic();
   state.on = on;
   powerDirty = true;
   lightDirty = on; // the strip forgets its colour when switched off
@@ -226,10 +315,86 @@ function setPower(on) {
 }
 
 function setLight(changes) {
+  if (changes.mode) stopMusic();
   Object.assign(state, changes);
   if (!state.on) { state.on = true; powerDirty = true; }
   lightDirty = true;
   commit();
+}
+
+function setTimers() {
+  timersDirty = true;
+  commit();
+}
+
+function setRgb(rgb) {
+  $('color-error').hidden = !!rgb;
+  if (!rgb) return;
+  const hsv = rgbToHsv(...rgb);
+  if (!hsv.sat) hsv.hue = state.hue; // greys have no hue: keep the slider where it was
+  setLight({ mode: 'color', ...hsv });
+}
+
+/* ---------- Music ---------- */
+async function startMusic() {
+  const session = music = { hue: state.hue, brightness: 0 };
+  render();
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('no microphone API');
+    session.audio = new AudioContext(); // created before any await, or iOS keeps it muted
+    session.audio.resume();
+    session.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+  } catch (e) {
+    console.error(e);
+    if (music === session) {
+      stopMusic();
+      render();
+      showError('Brak dostępu do mikrofonu. W Ustawieniach iPhone’a pozwól tej przeglądarce używać mikrofonu i spróbuj ponownie.');
+    }
+    return;
+  }
+  if (music !== session) return release(session); // stopped while the permission prompt was open
+
+  const analyser = session.audio.createAnalyser();
+  analyser.fftSize = 1024;
+  analyser.smoothingTimeConstant = .3;
+  session.audio.createMediaStreamSource(session.stream).connect(analyser);
+  const bins = new Uint8Array(analyser.frequencyBinCount);
+  const hz = session.audio.sampleRate / analyser.fftSize;
+  const loudness = (from, to) => {
+    const part = bins.subarray(Math.floor(from / hz), Math.ceil(to / hz));
+    return part.reduce((a, b) => a + b, 0) / part.length / 255;
+  };
+  session.memory = {};
+  session.timer = setInterval(() => {
+    analyser.getByteFrequencyData(bins);
+    const { beat, brightness } = musicStep(session.memory, loudness(60, 5000), loudness(60, 250), performance.now(), state.sensitivity);
+    if (beat && state.cycle) session.hue = (session.hue + 67) % 360;
+    if (!state.cycle) session.hue = state.hue;
+    session.brightness = brightness;
+    lightDirty = true;
+    renderStrip();
+    flush();
+  }, 50);
+  navigator.wakeLock?.request('screen').then(lock => {
+    if (music === session) session.lock = lock; else lock.release();
+  }).catch(() => {});
+  setLight({}); // switches the strip on if needed
+}
+
+function release(session) {
+  clearInterval(session.timer);
+  session.stream?.getTracks().forEach(track => track.stop());
+  if (session.audio?.state !== 'closed') session.audio?.close();
+  session.lock?.release();
+}
+
+function stopMusic() {
+  if (!music) return;
+  release(music);
+  music = null;
 }
 
 function commit() {
@@ -249,21 +414,32 @@ function render() {
   $('on').setAttribute('aria-pressed', state.on === true);
   $('off').setAttribute('aria-pressed', state.on === false);
   for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed', b.dataset.tab === tab);
-  $('tab-color').hidden = tab !== 'color';
-  $('tab-effect').hidden = tab !== 'effect';
+  for (const name of ['color', 'effect', 'music', 'timers']) $(`tab-${name}`).hidden = tab !== name;
 
-  for (const key of ['hue', 'sat', 'brightness', 'speed']) $(key).value = state[key];
-  $('brightness-out').textContent = `${state.brightness}%`;
-  $('sat-out').textContent = `${state.sat}%`;
+  for (const key of ['hue', 'sat', 'brightness', 'speed', 'sensitivity']) $(key).value = state[key];
+  $('brightness-out').textContent = `${Math.round(state.brightness)}%`;
+  $('sat-out').textContent = `${Math.round(state.sat)}%`;
   $('speed-out').textContent = `${state.speed} z 10`;
+  $('sensitivity-out').textContent = `${state.sensitivity} z 10`;
+  $('music-toggle').textContent = music ? 'Wyłącz tryb muzyki' : 'Włącz tryb muzyki';
+  for (const b of document.querySelectorAll('[data-cycle]')) b.setAttribute('aria-pressed', b.dataset.cycle === String(state.cycle));
+  for (const b of document.querySelectorAll('[data-timer]')) b.setAttribute('aria-pressed', !!state.timers?.[b.dataset.timer].enabled);
+  const rgb = colorPacket(hsvToRgb(state.hue, state.sat), state.brightness).slice(4);
+  const fields = { r: rgb[0], g: rgb[1], b: rgb[2], hex: '#' + toHex(rgb).replaceAll(' ', '') };
+  for (const id in fields) if ($(id) !== document.activeElement) $(id).value = fields[id];
   for (const b of document.querySelectorAll('[data-effect]'))
-    b.setAttribute('aria-pressed', state.mode === 'effect' && +b.dataset.effect === state.effect);
+    b.setAttribute('aria-pressed', !music && state.mode === 'effect' && +b.dataset.effect === state.effect);
 
-  const effect = state.mode === 'effect';
+  renderStrip();
+}
+
+function renderStrip() {
+  const effect = !music && state.mode === 'effect';
+  const [color, brightness] = light();
   const root = document.documentElement.style;
   root.setProperty('--pure', `rgb(${hsvToRgb(state.hue, 100)})`);
-  root.setProperty('--lamp', (effect ? [255, 60, 60] : hsvToRgb(state.hue, state.sat)).join(' '));
-  root.setProperty('--glow', !state.on ? 0 : effect ? 1 : .25 + state.brightness / 100 * .75);
+  root.setProperty('--lamp', (effect ? [255, 60, 60] : color).join(' '));
+  root.setProperty('--glow', !state.on ? 0 : effect ? 1 : .25 + brightness / 100 * .75);
   $('strip').classList.toggle('effect', effect && state.on === true);
 }
 
@@ -305,6 +481,42 @@ $('on').onclick = () => setPower(true);
 $('off').onclick = () => setPower(false);
 $('connect').onclick = () => device ? flush() : pick(false);
 $('show-all').onclick = () => pick(true);
+$('hex').onchange = e => {
+  const rgb = parseHex(e.target.value);
+  $('color-error').textContent = 'Wpisz kolor jako 6 znaków, np. #ff8000.';
+  e.target.setAttribute('aria-invalid', !rgb);
+  setRgb(rgb);
+};
+for (const id of ['r', 'g', 'b']) $(id).onchange = () => {
+  const rgb = ['r', 'g', 'b'].map(x => $(x).valueAsNumber);
+  const bad = v => !(Number.isInteger(v) && v >= 0 && v <= 255);
+  $('color-error').textContent = 'R, G i B to liczby całkowite od 0 do 255.';
+  ['r', 'g', 'b'].forEach((x, i) => $(x).setAttribute('aria-invalid', bad(rgb[i])));
+  setRgb(rgb.some(bad) ? null : rgb);
+};
+$('music-toggle').onclick = () => {
+  if (!music) return startMusic();
+  setLight({ mode: 'color' });
+};
+$('sensitivity').oninput = e => { state.sensitivity = +e.target.value; commit(); };
+for (const b of document.querySelectorAll('[data-cycle]')) b.onclick = () => { state.cycle = b.dataset.cycle === 'true'; commit(); };
+document.addEventListener('visibilitychange', () => { if (document.hidden && music) setLight({ mode: 'color' }); });
+
+const timers = () => state.timers ??= { on: { enabled: false, time: '07:00' }, off: { enabled: false, time: '23:00' } };
+for (const key of ['on', 'off']) {
+  $(`time-${key}`).value = state.timers?.[key].time ?? (key === 'on' ? '07:00' : '23:00');
+  $(`time-${key}`).onchange = e => {
+    if (!e.target.value) { e.target.value = timers()[key].time; return; }
+    timers()[key].time = e.target.value;
+    setTimers();
+  };
+}
+for (const b of document.querySelectorAll('[data-timer]')) b.onclick = () => {
+  const timer = timers()[b.dataset.timer];
+  timer.enabled = !timer.enabled;
+  setTimers();
+};
+$('read').onclick = readStrip;
 $('swap').onclick = () => {
   state.order = 1 - state.order;
   try { localStorage.setItem('led', JSON.stringify(state)); } catch {}
