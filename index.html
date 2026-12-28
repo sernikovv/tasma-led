@@ -52,7 +52,7 @@
 
   .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
   .tabs { margin-top: 24px; padding: 4px; gap: 4px; background: var(--panel); border-radius: 16px; }
-  .tabs { grid-template-columns: repeat(4, 1fr); }
+  .tabs { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; }
   .tabs button { padding: 0; font-size: 15px; background: none; border-radius: 12px; color: var(--muted); }
   .tabs button[aria-pressed=true] { background: var(--raised); color: var(--text); }
 
@@ -95,6 +95,22 @@
   .notice { margin-top: 20px; padding: 16px; border-radius: 14px; background: var(--panel); }
   .notice button, .notice a { margin-top: 12px; display: inline-block; }
   #error { background: #4a1f1a; }
+  summary { min-height: 48px; padding: 12px 0; font-weight: 600; cursor: pointer; touch-action: manipulation; }
+  .effects + details, details + details { border-top: 1px solid var(--raised); }
+  #effects details { margin-top: 0; }
+  #effects details .effects { padding-bottom: 14px; }
+  #link { margin-top: 14px; padding: 2px 16px; border-radius: 14px; background: var(--panel); }
+  #link summary { overflow-wrap: anywhere; }
+  #link label { margin-top: 4px; }
+  #link .note { margin-top: 12px; }
+  #link button { width: 100%; margin: 14px 0; }
+  select {
+    font: inherit; width: 100%; min-width: 0; height: 48px; margin-top: 6px; padding: 0 12px; color: var(--text); background: var(--bg);
+    border: 1px solid #6b655e; border-radius: 12px;
+  }
+  #supported { margin-top: 28px; color: var(--muted); font-size: 15px; }
+  #supported summary { color: var(--text); font-size: 16px; }
+  #supported li { overflow-wrap: anywhere; }
 </style>
 </head>
 <body>
@@ -111,6 +127,12 @@
   <p id="error-text"></p>
   <button id="show-all">Pokaż wszystkie urządzenia</button>
 </div>
+<details id="link" hidden>
+  <summary id="link-title"></summary>
+  <label>Typ sterownika<select id="type"></select></label>
+  <p class="note" id="untested">Ten typ nie był jeszcze sprawdzony na prawdziwej taśmie. Jeśli nie reaguje albo myli kolory, wybierz inny.</p>
+  <button id="other">Połącz inną taśmę</button>
+</details>
 
 <div id="strip" aria-hidden="true"></div>
 
@@ -126,6 +148,7 @@
 
   <section id="tab-color">
     <label>Jasność <output id="brightness-out"></output><input id="brightness" type="range" min="1" max="100"></label>
+    <div id="hues">
     <label>Kolor <input id="hue" type="range" min="0" max="360"></label>
     <label>Nasycenie <output id="sat-out"></output><input id="sat" type="range" min="0" max="100"></label>
     <div id="presets"></div>
@@ -136,13 +159,17 @@
       <label>B<input id="b" type="number" inputmode="numeric" min="0" max="255"></label>
     </div>
     <p id="color-error" role="alert" hidden></p>
+    </div>
   </section>
 
   <section id="tab-effect" hidden>
-    <label>Prędkość <output id="speed-out"></output><input id="speed" type="range" min="1" max="10"></label>
+    <label id="speed-box">Prędkość <output id="speed-out"></output><input id="speed" type="range" min="1" max="10"></label>
+    <label id="effect-brightness-box">Jasność <output id="effect-brightness-out"></output><input id="effect-brightness" type="range" min="1" max="100"></label>
     <div id="effects"></div>
-    <p class="note">Taśma robi co innego, niż mówi nazwa? Modele różnią się kolejnością efektów.</p>
-    <button id="swap">Zmień kolejność nazw</button>
+    <div id="order">
+      <p class="note">Taśma robi co innego, niż mówi nazwa? Modele różnią się kolejnością efektów.</p>
+      <button id="swap">Zmień kolejność nazw</button>
+    </div>
   </section>
 
   <section id="tab-music" hidden>
@@ -159,11 +186,16 @@
   </section>
 </main>
 
+<details id="supported">
+  <summary>Obsługiwane taśmy</summary>
+  <p>Działają taśmy sterowane przez Bluetooth. Na prawdziwym sprzęcie sprawdzony jest BJ_LED, reszta powstała na podstawie opisów protokołów.</p>
+  <ul id="brands"></ul>
+</details>
+
 <script type="module">
-import {
-  SERVICE, CHARACTERISTIC, powerPacket, colorPacket, effectPacket, clockPacket, timerPacket,
-  hsvToRgb, rgbToHsv, parseHex, musicStep, EFFECT_ORDERS,
-} from './protocol.js?v=3'; // bump v with every protocol.js change: Pages caches files separately
+// Bump v with every change to these files (drivers.js imports protocol.js too): Pages caches files separately.
+import { colorPacket, hsvToRgb, rgbToHsv, parseHex, musicStep, EFFECT_ORDERS } from './protocol.js?v=3';
+import { DRIVERS, FILTERS, OPTIONAL_SERVICES, driverById, candidates, siblings, splitPacket } from './drivers.js?v=1';
 
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -173,13 +205,17 @@ const PRESETS = [
 ];
 
 const state = { on: null, mode: 'color', hue: 30, sat: 55, brightness: 80, effect: 0, speed: 5, order: 0,
-  sensitivity: 5, cycle: true, timers: null, saved: [] };
+  sensitivity: 5, cycle: true, timers: null, saved: [],
+  driver: 'bj', types: {}, timersBy: {} }; // types (chosen by hand) and timers are kept per strip name
 try { Object.assign(state, JSON.parse(localStorage.getItem('led')), { on: null }); } catch {}
 if (state.mode === 'music') state.mode = 'color';
 let tab = state.mode;
 let music = null; // { hue, brightness, memory, ... } while listening
 
 /* ---------- Bluetooth ---------- */
+let driver = driverById(state.driver) ?? driverById('bj');
+let session = null; // per connection: { name, send, next, read, pause } plus whatever the driver keeps there
+let sent = null; // the last light packets, to skip those that did not change
 let device, characteristic, busy = false, powerDirty = false, lightDirty = false, timersDirty = false;
 
 function withTimeout(promise, ms) {
@@ -188,15 +224,45 @@ function withTimeout(promise, ms) {
     .finally(() => clearTimeout(timer));
 }
 
+const stripKey = () => device?.name || device?.id;
+const bytesOf = view => new Uint8Array(view.buffer, view.byteOffset, view.byteLength).slice();
+
+// Finds the first driver whose service and characteristic this strip really has.
+async function locate(server, drivers) {
+  const services = new Map();
+  let listed = false;
+  const service = async id => {
+    if (!services.has(id)) services.set(id, listed ? null : await server.getPrimaryService(id).catch(e => {
+      if (!server.connected) throw e;
+      return null;
+    }));
+    return services.get(id);
+  };
+  for (const d of drivers) {
+    if (!listed && !d.names?.test(device.name ?? '') && drivers.length > 1) {
+      // The name says nothing: ask for everything at once, where the browser can do that.
+      const all = await server.getPrimaryServices?.().catch(() => null);
+      if (all) { for (const s of all) services.set(s.uuid, s); listed = true; }
+    }
+    for (const id of d.services) for (const char of [d.char].flat()) {
+      const found = await (await service(id))?.getCharacteristic(char).catch(() => null);
+      if (found) return { driver: d, service: services.get(id), characteristic: found };
+    }
+  }
+  throw new Error('unknown-strip');
+}
+
 async function openLink() {
   if (device.gatt.connected && characteristic) return;
   $('status').textContent = 'Łączenie…';
   try {
-    await withTimeout((async () => {
-      const server = await device.gatt.connect();
-      characteristic = await (await server.getPrimaryService(SERVICE)).getCharacteristic(CHARACTERISTIC);
-    })(), 12000);
-    timersDirty = !!state.timers; // the strip loses its clock when unplugged
+    const server = await withTimeout(device.gatt.connect(), 12000);
+    const chosen = driverById(state.types[stripKey()]);
+    const found = await withTimeout(locate(server, chosen ? [chosen] : candidates(device.name ?? '')), 30000);
+    await withTimeout(startSession(found, !chosen), 20000);
+    // Timers saved before other strips were supported can only belong to a BJ_LED.
+    state.timers = state.timersBy[stripKey()] ?? (driver.id === 'bj' && !Object.keys(state.timersBy).length ? state.timers : null);
+    timersDirty = !!(state.timers && driver.timers); // the strip loses its clock when unplugged
   } catch (e) {
     characteristic = null;
     device.gatt.disconnect();
@@ -204,10 +270,76 @@ async function openLink() {
   }
 }
 
-async function write(packet) {
-  const send = characteristic.writeValueWithoutResponse ?? characteristic.writeValue;
-  await withTimeout(send.call(characteristic, packet), 4000);
-  await sleep(40); // the strip drops packets that arrive faster
+async function startSession({ driver: d, service, characteristic: target }, mayRefine) {
+  const listeners = new Set();
+  const chars = { };
+  const char = async id => chars[id] ??= await service.getCharacteristic(id);
+  const own = session = {
+    name: device.name ?? '', target, char, pause: sleep,
+    send: (packet, { raw } = {}) => write(raw ? { data: packet, raw } : packet, d, own),
+    read: async id => bytesOf(await (await char(id)).readValue()),
+    next: (accepts, ms) => new Promise(resolve => { // the next matching notification, or null
+      const done = value => { clearTimeout(timer); listeners.delete(listener); resolve(value); };
+      const listener = bytes => { if (accepts(bytes)) done(bytes); };
+      const timer = setTimeout(done, ms, null);
+      listeners.add(listener);
+    }),
+  };
+  sent = null;
+  if (d.notify) {
+    try {
+      const source = await char(d.notify);
+      source.addEventListener('characteristicvaluechanged', e => { for (const f of [...listeners]) f(bytesOf(e.target.value)); });
+      await source.startNotifications();
+    } catch (e) { console.warn('no notifications', e); }
+  }
+  const better = await d.setup?.(own);
+  useDriver(mayRefine && better ? driverById(better) : d);
+  characteristic = target;
+}
+
+function useDriver(next) {
+  if (next === driver) return;
+  driver = next;
+  state.driver = next.id;
+  state.mode = 'color'; // effect numbers mean something else here
+  state.effect = effectList()[0]?.id ?? 0;
+  if (tab === 'effect' || (tab === 'timers' && !next.timers)) tab = 'color';
+  store();
+  buildEffects();
+  buildSaved();
+}
+
+// packet: bytes, { pause } or { data, to, raw }, see drivers.js
+async function write(packet, d = driver, s = session) {
+  if (packet.pause) return sleep(packet.pause);
+  const target = packet.to ? await s.char(packet.to) : s.target;
+  const data = packet.data ?? packet;
+  const bytes = d.wrap && !packet.raw ? await d.wrap(data, s) : data;
+  const quiet = !d.response && target.properties?.writeWithoutResponse !== false;
+  const send = (quiet ? target.writeValueWithoutResponse : target.writeValueWithResponse) ?? target.writeValue;
+  for (const part of splitPacket(bytes, d.chunk)) {
+    await withTimeout(send.call(target, part), 4000);
+    await sleep(d.gap ?? 40); // strips drop packets that arrive faster
+  }
+}
+
+const lightPackets = () => state.mode === 'effect' && !music
+  ? driver.effect(state.effect, state.speed, state.brightness, session) : driver.color(...light(), session);
+
+// Colour, brightness and speed are often separate packets. While a slider moves, send only the one that changes,
+// with everything repeated now and then in case one got lost.
+function changed(packets) {
+  if (packets.length < 2 || driver.whole) return packets;
+  const keys = packets.map(p => p.pause ? 'pause' : toHex(p.data ?? p));
+  const now = performance.now();
+  if (sent?.mode === state.mode && sent.keys.length === keys.length && now - sent.at < 1500) {
+    const news = packets.filter((_, i) => keys[i] !== sent.keys[i]);
+    sent.keys = keys;
+    return news;
+  }
+  sent = { mode: state.mode, keys, at: now };
+  return packets;
 }
 
 // Sends only the newest state, so dragging a slider never builds a backlog.
@@ -220,16 +352,14 @@ async function flush() {
     while (powerDirty || lightDirty || timersDirty) {
       if (powerDirty) {
         powerDirty = false;
-        await write(powerPacket(state.on));
+        sent = null;
+        for (const packet of driver.power(state.on, session)) await write(packet);
       } else if (timersDirty) {
         timersDirty = false;
-        const { on, off } = state.timers;
-        await write(clockPacket(new Date()));
-        await write(timerPacket(true, on.enabled, on.time));
-        await write(timerPacket(false, off.enabled, off.time));
+        if (driver.timers) for (const packet of driver.timers(state.timers, new Date())) await write(packet);
       } else {
         lightDirty = false;
-        if (state.on) await write(state.mode === 'effect' ? effectPacket(state.effect, state.speed) : colorPacket(...light()));
+        if (state.on) for (const packet of changed(lightPackets())) await write(packet);
       }
     }
     $('error').hidden = true;
@@ -238,12 +368,25 @@ async function flush() {
     characteristic = null;
     stopMusic();
     powerDirty = lightDirty = state.on !== null; // resend everything after reconnecting
-    showError('Nie udało się połączyć z taśmą. Sprawdź, czy ma zasilanie i czy oryginalna aplikacja jest zamknięta, a potem dotknij Połącz.');
+    showError(PROBLEMS[e.message] ?? 'Nie udało się połączyć z taśmą. Sprawdź, czy ma zasilanie i czy oryginalna aplikacja jest zamknięta, a potem dotknij Połącz.');
   } finally {
     busy = false;
     render();
   }
 }
+
+const PROBLEMS = {
+  'unknown-strip': 'To urządzenie nie pasuje do wybranego typu albo używa nieznanego sterownika. Zmień „Typ sterownika” albo wybierz inne urządzenie.',
+  'unsupported-encryption': 'Ten model Govee szyfruje sterowanie w sposób, którego nie da się tu obsłużyć.',
+};
+
+// Some strips hang up when nothing is said for a while.
+setInterval(async () => {
+  if (busy || !driver.keepAlive || !characteristic || !device?.gatt.connected) return;
+  busy = true;
+  try { await write(driver.keepAlive); } catch (e) { console.warn(e); } finally { busy = false; }
+  if (powerDirty || lightDirty || timersDirty) flush();
+}, 3000);
 
 // Hue and brightness being shown right now: the music's, or the chosen colour.
 function light() {
@@ -259,14 +402,20 @@ async function pick(all) {
   let found;
   try {
     found = await navigator.bluetooth.requestDevice(all
-      ? { acceptAllDevices: true, optionalServices: [SERVICE] }
-      : { filters: [{ namePrefix: 'BJ_LED' }], optionalServices: [SERVICE] });
+      ? { acceptAllDevices: true, optionalServices: OPTIONAL_SERVICES }
+      : { filters: FILTERS, optionalServices: OPTIONAL_SERVICES });
   } catch (e) {
     console.error(e);
     showError('Nie wybrano taśmy. Jeśli nie było jej na liście, zamknij oryginalną aplikację albo poszukaj wśród wszystkich urządzeń.');
     return;
   }
   if (found !== device) {
+    stopMusic();
+    if (device) { // a different strip: we do not know whether it is on
+      state.on = null;
+      powerDirty = lightDirty = timersDirty = false;
+      device.gatt.disconnect();
+    }
     device = found;
     characteristic = null;
     device.addEventListener('gattserverdisconnected', e => {
@@ -301,6 +450,7 @@ function setLight(changes) {
 }
 
 function setTimers() {
+  state.timersBy[stripKey()] = state.timers;
   timersDirty = true;
   commit();
 }
@@ -397,9 +547,23 @@ function render() {
   $('off').setAttribute('aria-pressed', state.on === false);
   for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed', b.dataset.tab === tab);
   for (const name of ['color', 'effect', 'music', 'timers']) $(`tab-${name}`).hidden = tab !== name;
+  document.querySelector('[data-tab=effect]').hidden = !effectList().length;
+  document.querySelector('[data-tab=timers]').hidden = !driver.timers;
+  $('hues').hidden = !!driver.whiteOnly;
+  $('speed-box').hidden = !!driver.noSpeed;
+  $('effect-brightness-box').hidden = !driver.effectBrightness;
+  $('order').hidden = driver.id !== 'bj';
+  $('link').hidden = !device;
+  $('link-title').textContent = linked ? `Typ: ${driver.label}` : 'Typ sterownika';
+  $('untested').hidden = !linked || !!driver.proven;
+  $('type').disabled = $('other').disabled = busy;
+  renderTypes(linked);
+  for (const [key, usual] of [['on', '07:00'], ['off', '23:00']])
+    if ($(`time-${key}`) !== document.activeElement) $(`time-${key}`).value = state.timers?.[key].time ?? usual;
 
   for (const key of ['hue', 'sat', 'brightness', 'speed', 'sensitivity']) $(key).value = state[key];
-  $('brightness-out').textContent = `${Math.round(state.brightness)}%`;
+  $('effect-brightness').value = state.brightness;
+  $('brightness-out').textContent = $('effect-brightness-out').textContent = `${Math.round(state.brightness)}%`;
   $('sat-out').textContent = `${Math.round(state.sat)}%`;
   $('speed-out').textContent = `${state.speed} z 10`;
   $('sensitivity-out').textContent = `${state.sensitivity} z 10`;
@@ -412,17 +576,40 @@ function render() {
   for (const b of document.querySelectorAll('[data-effect]'))
     b.setAttribute('aria-pressed', !music && state.mode === 'effect' && +b.dataset.effect === state.effect);
 
-  $('edit-saved').hidden = !state.saved.length;
+  $('edit-saved').hidden = !state.saved.some(fits);
   $('edit-saved').textContent = editing ? 'Gotowe' : 'Usuń…';
-  [...$('saved').children].forEach((b, i) =>
-    b.setAttribute('aria-pressed', !editing && !music && Object.entries(state.saved[i].light).every(([k, v]) => state[k] === v)));
+  state.saved.filter(fits).forEach(({ light }, i) => $('saved').children[i]
+    .setAttribute('aria-pressed', !editing && !music && Object.entries(light).every(([k, v]) => state[k] === v)));
 
   renderStrip();
 }
 
+let shownTypes;
+function renderTypes(linked) {
+  const chosen = state.types[stripKey()] ?? '';
+  const key = `${linked && driver.id} ${chosen}`;
+  if (key === shownTypes) return; // rebuilding would close an open list
+  shownTypes = key;
+  const option = (id, text) => new Option(text, id, false, id === chosen);
+  const group = (label, drivers) => {
+    const g = document.createElement('optgroup');
+    g.label = label;
+    g.append(...drivers.map(d => option(d.id, d.label)));
+    return g;
+  };
+  const near = linked ? siblings(driver) : [];
+  $('type').replaceChildren(option('', 'Automatycznie'),
+    ...near.length ? [group('Pasujące do tej taśmy', near)] : [],
+    group(near.length ? 'Pozostałe' : 'Wszystkie', DRIVERS.filter(d => !near.includes(d))));
+}
+
+// Effect numbers differ between controllers, so a saved effect only shows for its own kind.
+const fits = ({ light }) => light.mode !== 'effect' || (light.driver ?? 'bj') === driver.id;
+
 let editing = false;
 function buildSaved() {
-  $('saved').replaceChildren(...state.saved.map(({ name, light }, i) => {
+  $('saved').replaceChildren(...state.saved.filter(fits).map(preset => {
+    const { name, light } = preset;
     const b = document.createElement('button');
     const swatch = document.createElement('i');
     swatch.style.setProperty('--c', light.mode === 'effect'
@@ -434,8 +621,8 @@ function buildSaved() {
         tab = light.mode;
         return setLight(light);
       }
-      state.saved.splice(i, 1);
-      if (!state.saved.length) editing = false;
+      state.saved.splice(state.saved.indexOf(preset), 1);
+      if (!state.saved.some(fits)) editing = false;
       store();
       buildSaved();
       render();
@@ -446,8 +633,9 @@ function buildSaved() {
 
 function save(name) {
   const { mode, hue, sat, brightness, effect, speed } = state;
-  const light = mode === 'effect' ? { mode, effect, speed } : { mode, hue, sat, brightness };
-  const same = state.saved.find(p => p.name.toLowerCase() === name.toLowerCase());
+  const light = mode !== 'effect' ? { mode, hue, sat, brightness }
+    : { mode, effect, speed, driver: driver.id, ...driver.effectBrightness && { brightness } };
+  const same = state.saved.find(p => fits(p) && p.name.toLowerCase() === name.toLowerCase());
   if (same) same.light = light; else state.saved.push({ name, light });
   editing = false;
   store();
@@ -465,23 +653,32 @@ function renderStrip() {
   $('strip').classList.toggle('effect', effect && state.on === true);
 }
 
+const effectList = () => driver.effects ?? EFFECT_ORDERS[state.order].map((effect, id) => ({ ...effect, id }));
+
 function buildEffects() {
   $('effects').replaceChildren();
   const groups = {};
-  EFFECT_ORDERS[state.order].forEach(({ type, name }, id) => {
+  const effects = effectList();
+  const folded = effects.length > 60 && effects.some(e => e.type !== effects[0].type);
+  for (const { type, name, id } of effects) {
     if (!groups[type]) {
-      const title = document.createElement('h2');
+      const title = document.createElement(folded ? 'summary' : 'h2');
       title.textContent = type;
       groups[type] = document.createElement('div');
       groups[type].className = 'effects';
-      $('effects').append(title, groups[type]);
+      if (folded) {
+        const box = document.createElement('details');
+        box.open = type === effects[0].type;
+        box.append(title, groups[type]);
+        $('effects').append(box);
+      } else $('effects').append(title, groups[type]);
     }
     const b = document.createElement('button');
     b.textContent = name;
     b.dataset.effect = id;
     b.onclick = () => setLight({ mode: 'effect', effect: id });
     groups[type].append(b);
-  });
+  }
 }
 
 for (let i = 0; i < 12; i++) {
@@ -497,12 +694,22 @@ for (const [name, hue, sat] of PRESETS) {
   $('presets').append(b);
 }
 for (const key of ['hue', 'sat', 'brightness']) $(key).oninput = e => setLight({ mode: 'color', [key]: +e.target.value });
+$('effect-brightness').oninput = e => setLight({ mode: 'effect', brightness: +e.target.value });
 $('speed').oninput = e => setLight({ mode: 'effect', speed: +e.target.value });
 for (const b of document.querySelectorAll('[data-tab]')) b.onclick = () => { tab = b.dataset.tab; render(); };
 $('on').onclick = () => setPower(true);
 $('off').onclick = () => setPower(false);
 $('connect').onclick = () => device ? flush() : pick(false);
 $('show-all').onclick = () => pick(true);
+$('other').onclick = () => pick(false);
+$('type').onchange = e => {
+  if (e.target.value) state.types[stripKey()] = e.target.value; else delete state.types[stripKey()];
+  stopMusic();
+  characteristic = null; // look the strip up again as the chosen type
+  powerDirty = lightDirty = state.on !== null;
+  $('error').hidden = true;
+  commit();
+};
 $('hex').onchange = e => {
   const rgb = parseHex(e.target.value);
   $('color-error').textContent = 'Wpisz kolor jako 6 znaków, np. #ff8000.';
@@ -526,7 +733,6 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && mus
 
 const timers = () => state.timers ??= { on: { enabled: false, time: '07:00' }, off: { enabled: false, time: '23:00' } };
 for (const key of ['on', 'off']) {
-  $(`time-${key}`).value = state.timers?.[key].time ?? (key === 'on' ? '07:00' : '23:00');
   $(`time-${key}`).onchange = e => {
     if (!e.target.value) { e.target.value = timers()[key].time; return; }
     timers()[key].time = e.target.value;
@@ -553,6 +759,9 @@ $('swap').onclick = () => {
   buildEffects();
   render();
 };
+
+const brands = [...new Set(DRIVERS.flatMap(d => d.brands.split(', ')))].sort((a, b) => a.localeCompare(b, 'pl'));
+$('brands').replaceChildren(...brands.map(name => Object.assign(document.createElement('li'), { textContent: name })));
 
 $('unsupported').hidden = !!navigator.bluetooth;
 buildEffects();
